@@ -14,7 +14,10 @@
     },
     "ios": {
       "supportsTablet": true,
-      "bundleIdentifier": "com.anonymous.CognIQ"
+      "bundleIdentifier": "com.anonymous.CognIQ",
+      "infoPlist": {
+        "NSFaceIDUsageDescription": "Use Face ID to sign in to CognIQ."
+      }
     },
     "android": {
       "adaptiveIcon": {

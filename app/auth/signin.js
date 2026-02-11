@@ -14,7 +14,11 @@ import {
 import { LinearGradient } from "expo-linear-gradient";
 import { Ionicons } from "@expo/vector-icons";
 import { useRouter } from "expo-router";
+import * as LocalAuthentication from "expo-local-authentication";
+
+// ✅ Updated imports (relative to app/auth/signin.js)
 import { supabase } from "../../supabaseClient";
+import { saveSupabaseSession, getSupabaseSession, clearSupabaseSession } from "./secureSession";
 
 const COLORS = {
   brandBlue: "#1c4e80",
@@ -49,8 +53,10 @@ export default function SignIn() {
       setError("");
       setLoading(true);
 
+      const normalizedEmail = email.trim().toLowerCase();
+
       const { data, error: signInError } = await supabase.auth.signInWithPassword({
-        email: email.trim().toLowerCase(),
+        email: normalizedEmail,
         password,
       });
 
@@ -64,6 +70,9 @@ export default function SignIn() {
         return;
       }
 
+      // ✅ Save session securely for Face ID login later
+      await saveSupabaseSession(data.session);
+
       router.replace("/tabs/home");
     } catch (e) {
       setError(e?.message || "Sign in failed");
@@ -71,6 +80,90 @@ export default function SignIn() {
       setLoading(false);
     }
   };
+
+  const onFaceIdSignIn = async () => {
+  try {
+    setError("");
+    setLoading(true);
+
+    const savedSession = await getSupabaseSession();
+    console.log("savedSession:", savedSession);
+
+    if (!savedSession?.access_token || !savedSession?.refresh_token) {
+      Alert.alert(
+        "Face ID not set up",
+        "Please sign in once with email & password to enable Face ID."
+      );
+      return;
+    }
+
+    const hasHardware = await LocalAuthentication.hasHardwareAsync();
+    const isEnrolled = await LocalAuthentication.isEnrolledAsync();
+    if (!hasHardware || !isEnrolled) {
+      Alert.alert(
+        "Face ID unavailable",
+        Platform.OS === "ios"
+          ? "On Simulator: Device → Face ID → Enrolled. On device: enable Face ID in Settings."
+          : "Enable biometrics on your device and try again."
+      );
+      return;
+    }
+
+    const auth = await LocalAuthentication.authenticateAsync({
+      promptMessage: "Sign in with Face ID",
+      fallbackLabel: "Use Passcode",
+      cancelLabel: "Cancel",
+      disableDeviceFallback: false,
+    });
+
+    if (!auth.success) return;
+
+    // 1) Try restoring session directly
+    let { data, error: setSessionError } = await supabase.auth.setSession({
+      access_token: savedSession.access_token,
+      refresh_token: savedSession.refresh_token,
+    });
+
+    // If refresh token is invalid/revoked -> must re-login
+    const msg = (setSessionError?.message || "").toLowerCase();
+    const invalidRefresh =
+      msg.includes("invalid refresh token") ||
+      msg.includes("refresh token not found") ||
+      msg.includes("refresh_token not found");
+
+    if (setSessionError && invalidRefresh) {
+      await clearSupabaseSession();
+      Alert.alert(
+        "Face ID needs reset",
+        "Your saved login expired. Please sign in once with email/password again to re-enable Face ID."
+      );
+      return;
+    }
+
+    // 2) If Supabase says "auth session missing", try a refresh (no args)
+    if (setSessionError && msg.includes("auth session missing")) {
+      const refreshed = await supabase.auth.refreshSession(); // uses current internal auth state
+      data = refreshed.data;
+      setSessionError = refreshed.error;
+    }
+
+    if (setSessionError) throw setSessionError;
+
+    // Save rotated tokens (important)
+    if (data?.session) {
+      await saveSupabaseSession(data.session);
+    } else {
+      const { data: check } = await supabase.auth.getSession();
+      if (check?.session) await saveSupabaseSession(check.session);
+    }
+
+    router.replace("/tabs/home");
+  } catch (e) {
+    setError(e?.message || "Face ID sign in failed");
+  } finally {
+    setLoading(false);
+  }
+};
 
   return (
     <LinearGradient colors={[COLORS.lightSurface, COLORS.white]} style={styles.bg}>
@@ -145,7 +238,19 @@ export default function SignIn() {
 
             {!!error && <Text style={styles.errorText}>{error}</Text>}
 
-            {/* Button */}
+            {/* ✅ Face ID Button */}
+            <TouchableOpacity
+              disabled={loading}
+              style={[styles.secondaryBtn, loading && styles.primaryBtnDisabled]}
+              onPress={onFaceIdSignIn}
+              activeOpacity={0.9}
+            >
+              <Text style={styles.secondaryBtnText}>
+                {loading ? "Please wait..." : "Sign In with Face ID"}
+              </Text>
+            </TouchableOpacity>
+
+            {/* Email/Password Button */}
             <TouchableOpacity
               disabled={!canSubmit}
               style={[styles.primaryBtn, (!canSubmit || loading) && styles.primaryBtnDisabled]}
@@ -193,7 +298,7 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderColor: COLORS.gray200,
     shadowColor: "#000",
-    shadowOpacity: 0.10,
+    shadowOpacity: 0.1,
     shadowRadius: 22,
     shadowOffset: { width: 0, height: 12 },
     elevation: 5,
@@ -229,8 +334,18 @@ const styles = StyleSheet.create({
 
   errorText: { color: COLORS.destructiveRed, marginTop: 10 },
 
+  secondaryBtn: {
+    marginTop: 16,
+    height: 58,
+    borderRadius: 16,
+    backgroundColor: COLORS.brandBlue,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  secondaryBtnText: { color: COLORS.white, fontSize: 18, fontWeight: "900" },
+
   primaryBtn: {
-    marginTop: 18,
+    marginTop: 12,
     height: 58,
     borderRadius: 16,
     backgroundColor: COLORS.interactiveBlue,
