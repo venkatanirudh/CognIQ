@@ -146,6 +146,7 @@ node_modules/
 
 # Expo
 .expo/
+.expo-shared/
 dist/
 web-build/
 expo-env.d.ts
@@ -172,6 +173,8 @@ yarn-error.*
 *.pem
 
 # local env files
+.env
+.env.*
 .env*.local
 
 # typescript
@@ -180,4 +183,8 @@ yarn-error.*
 # generated native folders
 /ios
 /android
+android/.gradle/
+android/app/build/
+ios/Pods/
+ios/build/
 >>>>>>> fe17600 (Initial commit)
