@@ -35,6 +35,8 @@ const COLORS = {
   gray100: "#f3f4f6",
 };
 
+
+
 export default function SignIn() {
   const router = useRouter();
 
@@ -48,7 +50,7 @@ export default function SignIn() {
   const canSubmit = useMemo(() => {
     return email.trim().includes("@") && password.length >= 6 && !loading;
   }, [email, password, loading]);
-
+  
   const onSignIn = async () => {
   try {
     setError("");
@@ -56,22 +58,23 @@ export default function SignIn() {
 
     const normalizedEmail = email.trim().toLowerCase();
 
-    const { data, error: signInError } = await supabase.auth.signInWithPassword({
+    const { error: signInError } = await supabase.auth.signInWithPassword({
       email: normalizedEmail,
       password,
     });
 
     if (signInError) throw signInError;
 
-    if (!data?.session) {
-      Alert.alert(
-        "Sign-in issue",
-        "No session returned. If email confirmation is enabled, confirm your email first."
-      );
+    // ✅ always pull the session from supabase after login
+    const { data: sessionData, error: sessErr } = await supabase.auth.getSession();
+    if (sessErr) throw sessErr;
+
+    if (!sessionData?.session) {
+      Alert.alert("Sign-in issue", "No session returned. Check email confirmation settings.");
       return;
     }
 
-    await SecureSession.saveSupabaseSession(data.session);
+    await SecureSession.saveSupabaseSession(sessionData.session);
 
     const verify = await SecureSession.getSupabaseSession();
     console.log("AFTER SAVE verify:", verify);

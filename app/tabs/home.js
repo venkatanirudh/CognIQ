@@ -8,13 +8,17 @@ import {
   TextInput,
   Alert,
   SectionList,
+  Modal,
+  ActivityIndicator,
+  KeyboardAvoidingView,
+  Platform,
 } from "react-native";
 import { Ionicons } from "@expo/vector-icons";
 import { useRouter } from "expo-router";
 import { SafeAreaView, useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { clearSupabaseSession } from "../auth/secureSession";
-import { supabase } from "../../supabaseClient"; // home.js in app/tabs/
+import { supabase } from "../../supabaseClient";
 
 const COLORS = {
   brandBlue: "#1c4e80",
@@ -53,6 +57,14 @@ function formatDOB(dob) {
   return `${mm}/${dd}/${yyyy}`;
 }
 
+// Accepts: "YYYY-MM-DD" only (best for DB)
+function isValidDobYYYYMMDD(s) {
+  if (!s) return true; // optional
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(s)) return false;
+  const d = new Date(s);
+  return !Number.isNaN(d.getTime());
+}
+
 function getLetter(name) {
   const s = (name || "").trim();
   if (!s) return "#";
@@ -65,27 +77,27 @@ export default function Home() {
   const insets = useSafeAreaInsets();
   const listRef = useRef(null);
 
-  // A–Z aligned to exit icon
   const [azTop, setAzTop] = useState(120);
-
   const [activeTab, setActiveTab] = useState("today"); // today | all
   const [query, setQuery] = useState("");
 
   const [patients, setPatients] = useState([]);
   const [loadingPatients, setLoadingPatients] = useState(false);
 
-  // IDs added to "Today's Patients"
   const [todayIds, setTodayIds] = useState(() => new Set());
-
-  // Selected patient (for Start Visit)
   const [selectedPatientId, setSelectedPatientId] = useState(null);
 
-  // right-side index highlight
   const [activeLetter, setActiveLetter] = useState("A");
+
+  // ---- Add Patient modal state ----
+  const [addOpen, setAddOpen] = useState(false);
+  const [addName, setAddName] = useState("");
+  const [addDob, setAddDob] = useState(""); // YYYY-MM-DD
+  const [adding, setAdding] = useState(false);
 
   const switchTab = (tab) => {
     setActiveTab(tab);
-    setSelectedPatientId(null); // clear selection when switching tabs
+    setSelectedPatientId(null);
   };
 
   const onLogout = async () => {
@@ -98,29 +110,26 @@ export default function Home() {
     }
   };
 
-  // Fetch patients
-  useEffect(() => {
-    const load = async () => {
-      try {
-        setLoadingPatients(true);
+  const loadPatients = useCallback(async () => {
+    try {
+      setLoadingPatients(true);
+      const { data, error } = await supabase
+        .from("patients")
+        .select("id, patient_name, dob")
+        .order("patient_name", { ascending: true });
 
-        const { data, error } = await supabase
-          .from("patients")
-          .select("id, patient_name, dob")
-          .order("patient_name", { ascending: true });
-
-        if (error) throw error;
-
-        setPatients(Array.isArray(data) ? data : []);
-      } catch (e) {
-        Alert.alert("Patients load failed", e?.message || "Could not load patients");
-      } finally {
-        setLoadingPatients(false);
-      }
-    };
-
-    load();
+      if (error) throw error;
+      setPatients(Array.isArray(data) ? data : []);
+    } catch (e) {
+      Alert.alert("Patients load failed", e?.message || "Could not load patients");
+    } finally {
+      setLoadingPatients(false);
+    }
   }, []);
+
+  useEffect(() => {
+    loadPatients();
+  }, [loadPatients]);
 
   const filteredPatients = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -190,8 +199,6 @@ export default function Home() {
       next.delete(patientId);
       return next;
     });
-
-    // if they remove the selected patient, clear selection
     setSelectedPatientId((cur) => (cur === patientId ? null : cur));
   }, []);
 
@@ -212,13 +219,10 @@ export default function Home() {
         viewPosition: 0,
       });
       setActiveLetter(letter);
-    } catch {
-      // ignore
-    }
+    } catch {}
   };
 
   const viewabilityConfig = useRef({ itemVisiblePercentThreshold: 30 }).current;
-
   const onViewableItemsChanged = useRef(({ viewableItems }) => {
     const first = viewableItems?.find((v) => v?.section?.title);
     const t = first?.section?.title;
@@ -226,32 +230,82 @@ export default function Home() {
   }).current;
 
   const onQuickRecord = () => {
-  router.push({
-    pathname: "/visit/record",
-    params: {
-      // unassigned
-      patientId: "",
-      patientName: "",
-      dob: "",
-      mode: "quick", // optional
-    },
-  });
-};
+    router.push({ pathname: "/visit/record", params: { patientName: "" } });
+  };
 
   const onStartVisit = () => {
-  if (!selectedPatientId) return;
+    if (!selectedPatientId) return;
+    const p = patients.find((x) => x.id === selectedPatientId);
 
-  // find the selected patient's name (so you don't need extra state)
-  const p = patients.find((x) => x.id === selectedPatientId);
+    router.push({
+      pathname: "/visit/record",
+      params: {
+        patientId: String(selectedPatientId),
+        patientName: p?.patient_name || "Selected Patient",
+        dob: p?.dob || "",
+      },
+    });
+  };
 
-  router.push({
-    pathname: "/visit/record",
-    params: {
-      patientId: String(selectedPatientId),
-      patientName: p?.patient_name || "Selected Patient",
-    },
-  });
-};
+  // ---- Add Patient flow ----
+  const openAddPatient = () => {
+    // prefill name from search term
+    const q = query.trim();
+    setAddName(q);
+    setAddDob("");
+    setAddOpen(true);
+  };
+
+  const saveNewPatient = async () => {
+    const name = addName.trim();
+    const dob = addDob.trim();
+
+    if (!name) {
+      Alert.alert("Missing name", "Please enter patient name.");
+      return;
+    }
+    if (!isValidDobYYYYMMDD(dob)) {
+      Alert.alert("DOB format", "Use YYYY-MM-DD (example: 1998-04-23)");
+      return;
+    }
+
+    try {
+      setAdding(true);
+
+      const payload = {
+        patient_name: name,
+        // if empty, store null (cleaner)
+        dob: dob ? dob : null,
+      };
+
+      const { data, error } = await supabase.from("patients").insert(payload).select("id, patient_name, dob").single();
+      if (error) throw error;
+
+      // Update UI instantly
+      setPatients((prev) => {
+        const next = [data, ...prev];
+        // keep sorted by name so A-Z index stays correct
+        next.sort((a, b) => String(a.patient_name || "").localeCompare(String(b.patient_name || "")));
+        return next;
+      });
+
+      setAddOpen(false);
+      // optionally clear query so user sees it in list
+      setQuery(name);
+
+      Alert.alert("Added", "Patient added successfully.");
+    } catch (e) {
+      Alert.alert("Add failed", e?.message || "Could not add patient");
+    } finally {
+      setAdding(false);
+    }
+  };
+
+  const showAddCTA =
+    activeTab === "all" &&
+    !loadingPatients &&
+    query.trim().length > 0 &&
+    filteredPatients.length === 0;
 
   return (
     <SafeAreaView style={styles.safe} edges={["top", "left", "right"]}>
@@ -271,15 +325,11 @@ export default function Home() {
             <Text style={styles.sub}>Select patient to begin</Text>
           </View>
 
-          {/* Align A–Z with this icon */}
           <TouchableOpacity
             onPress={onLogout}
             style={styles.logoutBtn}
             hitSlop={12}
-            onLayout={(e) => {
-              const y = e.nativeEvent.layout.y;
-              setAzTop(y);
-            }}
+            onLayout={(e) => setAzTop(e.nativeEvent.layout.y)}
           >
             <Ionicons name="log-out-outline" size={22} color={COLORS.gray700} />
           </TouchableOpacity>
@@ -327,12 +377,7 @@ export default function Home() {
 
         {/* Search */}
         <View style={styles.searchWrap}>
-          <Ionicons
-            name="search-outline"
-            size={18}
-            color={COLORS.gray500}
-            style={{ marginRight: 8 }}
-          />
+          <Ionicons name="search-outline" size={18} color={COLORS.gray500} style={{ marginRight: 8 }} />
           <TextInput
             value={query}
             onChangeText={setQuery}
@@ -349,7 +394,6 @@ export default function Home() {
             sections={sections}
             keyExtractor={(item) => String(item.id)}
             stickySectionHeadersEnabled={false}
-            // ✅ prevent last row from being hidden behind Start Visit button
             contentContainerStyle={{
               paddingBottom: activeTab === "today" && selectedPatientId ? 110 : 24,
             }}
@@ -376,37 +420,21 @@ export default function Home() {
                   </View>
 
                   {activeTab === "all" ? (
-                    <TouchableOpacity
-                      onPress={() => addToToday(item.id)}
-                      style={styles.plusBtn}
-                      hitSlop={10}
-                    >
-                      <Ionicons
-                        name={inToday ? "checkmark" : "add"}
-                        size={22}
-                        color={COLORS.successGreen}
-                      />
+                    <TouchableOpacity onPress={() => addToToday(item.id)} style={styles.plusBtn} hitSlop={10}>
+                      <Ionicons name={inToday ? "checkmark" : "add"} size={22} color={COLORS.successGreen} />
                     </TouchableOpacity>
                   ) : (
-                    <TouchableOpacity
-                      onPress={() => removeFromToday(item.id)}
-                      style={styles.plusBtn}
-                      hitSlop={10}
-                    >
+                    <TouchableOpacity onPress={() => removeFromToday(item.id)} style={styles.plusBtn} hitSlop={10}>
                       <Ionicons name="remove" size={22} color={COLORS.destructiveRed} />
                     </TouchableOpacity>
                   )}
                 </View>
               );
 
-              // ✅ Selecting patient only in Today's Patients tab
               if (activeTab !== "today") return cardUI;
 
               return (
-                <TouchableOpacity
-                  activeOpacity={0.9}
-                  onPress={() => setSelectedPatientId(item.id)}
-                >
+                <TouchableOpacity activeOpacity={0.9} onPress={() => setSelectedPatientId(item.id)}>
                   {cardUI}
                 </TouchableOpacity>
               );
@@ -417,15 +445,26 @@ export default function Home() {
                   {loadingPatients
                     ? "Loading patients..."
                     : activeTab === "today"
-                      ? "No patients scheduled for today"
-                      : "No patients found"}
+                    ? "No patients scheduled for today"
+                    : query.trim()
+                    ? "No patients found"
+                    : "Search to find a patient"}
                 </Text>
-                {!loadingPatients && (
-                  <Text style={styles.emptySub}>
-                    {activeTab === "today"
-                      ? 'Add patients from "All Patients" tab'
-                      : "Try a different search"}
-                  </Text>
+
+                {showAddCTA ? (
+                  <>
+                    <Text style={styles.emptySub}>No match for “{query.trim()}”. Add as a new patient?</Text>
+                    <TouchableOpacity style={styles.addCtaBtn} onPress={openAddPatient} activeOpacity={0.9}>
+                      <Ionicons name="person-add-outline" size={18} color={COLORS.white} style={{ marginRight: 8 }} />
+                      <Text style={styles.addCtaText}>Add Patient</Text>
+                    </TouchableOpacity>
+                  </>
+                ) : (
+                  !loadingPatients && (
+                    <Text style={styles.emptySub}>
+                      {activeTab === "today" ? 'Add patients from "All Patients" tab' : "Try a different search"}
+                    </Text>
+                  )
                 )}
               </View>
             )}
@@ -434,7 +473,7 @@ export default function Home() {
           />
         </View>
 
-        {/* ✅ Start Visit appears only when a Today patient is selected */}
+        {/* Start Visit button */}
         {activeTab === "today" && !!selectedPatientId && (
           <View style={[styles.bottomBar, { paddingBottom: Math.max(insets.bottom, 12) }]}>
             <TouchableOpacity style={styles.startVisitBtn} activeOpacity={0.9} onPress={onStartVisit}>
@@ -443,13 +482,12 @@ export default function Home() {
           </View>
         )}
 
-        {/* ✅ A–Z index only in All Patients (A at exit icon, Z at bottom) */}
+        {/* A–Z index only in All Patients */}
         {activeTab === "all" && (
           <View style={[styles.azIndexOverlay, { top: azTop, bottom: 12 }]} pointerEvents="box-none">
             {LETTERS.map((L) => {
               const enabled = sectionIndexMap.has(L);
               const isActive = activeLetter === L;
-
               return (
                 <TouchableOpacity
                   key={L}
@@ -458,13 +496,7 @@ export default function Home() {
                   style={styles.azHit}
                   hitSlop={6}
                 >
-                  <Text
-                    style={[
-                      styles.azText,
-                      !enabled && { opacity: 0.25 },
-                      isActive && styles.azTextActive,
-                    ]}
-                  >
+                  <Text style={[styles.azText, !enabled && { opacity: 0.25 }, isActive && styles.azTextActive]}>
                     {L}
                   </Text>
                 </TouchableOpacity>
@@ -472,6 +504,69 @@ export default function Home() {
             })}
           </View>
         )}
+
+        {/* Add Patient Modal */}
+        <Modal visible={addOpen} animationType="slide" onRequestClose={() => setAddOpen(false)}>
+          <SafeAreaView style={{ flex: 1, backgroundColor: COLORS.lightSurface }}>
+            <KeyboardAvoidingView style={{ flex: 1 }} behavior={Platform.OS === "ios" ? "padding" : undefined}>
+              <View style={styles.modalHeader}>
+                <TouchableOpacity onPress={() => setAddOpen(false)} style={styles.modalCloseBtn} hitSlop={12}>
+                  <Ionicons name="close" size={22} color={COLORS.gray700} />
+                </TouchableOpacity>
+                <Text style={styles.modalTitle}>Add Patient</Text>
+                <View style={{ width: 40 }} />
+              </View>
+
+              <View style={{ padding: 16, gap: 12 }}>
+                <Text style={styles.modalLabel}>Patient Name</Text>
+                <View style={styles.modalInputWrap}>
+                  <Ionicons name="person-outline" size={18} color={COLORS.gray500} style={{ marginRight: 8 }} />
+                  <TextInput
+                    value={addName}
+                    onChangeText={setAddName}
+                    placeholder="Jane Doe"
+                    placeholderTextColor={COLORS.gray500}
+                    style={styles.modalInput}
+                    autoCapitalize="words"
+                  />
+                </View>
+
+                <Text style={styles.modalLabel}>DOB (optional)</Text>
+                <View style={styles.modalInputWrap}>
+                  <Ionicons name="calendar-outline" size={18} color={COLORS.gray500} style={{ marginRight: 8 }} />
+                  <TextInput
+                    value={addDob}
+                    onChangeText={setAddDob}
+                    placeholder="YYYY-MM-DD"
+                    placeholderTextColor={COLORS.gray500}
+                    style={styles.modalInput}
+                    autoCapitalize="none"
+                  />
+                </View>
+
+                <Text style={{ color: COLORS.gray500, fontSize: 12, fontWeight: "600" }}>
+                  Tip: Use YYYY-MM-DD (example: 1998-04-23)
+                </Text>
+
+                <TouchableOpacity
+                  style={[styles.modalSaveBtn, adding && { opacity: 0.6 }]}
+                  onPress={saveNewPatient}
+                  disabled={adding}
+                  activeOpacity={0.9}
+                >
+                  {adding ? (
+                    <ActivityIndicator color={COLORS.white} />
+                  ) : (
+                    <>
+                      <Ionicons name="checkmark" size={18} color={COLORS.white} style={{ marginRight: 8 }} />
+                      <Text style={styles.modalSaveText}>Save Patient</Text>
+                    </>
+                  )}
+                </TouchableOpacity>
+              </View>
+            </KeyboardAvoidingView>
+          </SafeAreaView>
+        </Modal>
       </View>
     </SafeAreaView>
   );
@@ -479,12 +574,7 @@ export default function Home() {
 
 const styles = StyleSheet.create({
   safe: { flex: 1, backgroundColor: COLORS.white },
-
-  page: {
-    flex: 1,
-    backgroundColor: COLORS.white,
-    paddingHorizontal: 16,
-  },
+  page: { flex: 1, backgroundColor: COLORS.white, paddingHorizontal: 16 },
 
   headerRow: {
     flexDirection: "row",
@@ -493,10 +583,8 @@ const styles = StyleSheet.create({
     paddingTop: 6,
     marginBottom: 10,
   },
-
   brand: { fontSize: 22, fontWeight: "800", color: COLORS.darkText },
   sub: { marginTop: 4, color: COLORS.gray500, fontSize: 13 },
-
   logoutBtn: { padding: 8, marginRight: 2 },
 
   quickBtn: {
@@ -514,7 +602,6 @@ const styles = StyleSheet.create({
     shadowOffset: { width: 0, height: 8 },
     elevation: 3,
   },
-
   micCircle: {
     width: 40,
     height: 40,
@@ -523,7 +610,6 @@ const styles = StyleSheet.create({
     alignItems: "center",
     justifyContent: "center",
   },
-
   quickText: { color: COLORS.white, fontSize: 18, fontWeight: "800" },
   quickHint: { marginTop: 10, textAlign: "center", color: COLORS.gray500, fontSize: 12 },
 
@@ -539,13 +625,7 @@ const styles = StyleSheet.create({
     padding: 4,
     gap: 6,
   },
-  segBtn: {
-    flex: 1,
-    height: 44,
-    borderRadius: 10,
-    alignItems: "center",
-    justifyContent: "center",
-  },
+  segBtn: { flex: 1, height: 44, borderRadius: 10, alignItems: "center", justifyContent: "center" },
   segBtnActive: { backgroundColor: COLORS.white },
   segText: { color: COLORS.gray500, fontWeight: "700" },
   segTextActive: { color: COLORS.darkText },
@@ -563,11 +643,7 @@ const styles = StyleSheet.create({
   },
   searchInput: { flex: 1, color: COLORS.darkText, fontSize: 15 },
 
-  listArea: {
-    flex: 1,
-    marginTop: 12,
-    paddingRight: 26, // space so A–Z doesn't overlap cards
-  },
+  listArea: { flex: 1, marginTop: 12, paddingRight: 26 },
 
   sectionHeader: {
     backgroundColor: COLORS.gray100,
@@ -589,37 +665,31 @@ const styles = StyleSheet.create({
     flexDirection: "row",
     alignItems: "center",
   },
-
-  // ✅ selected state
-  cardSelected: {
-    borderColor: COLORS.interactiveBlue,
-    borderWidth: 2,
-  },
-
+  cardSelected: { borderColor: COLORS.interactiveBlue, borderWidth: 2 },
   cardName: { fontSize: 18, fontWeight: "800", color: COLORS.darkText },
   metaRow: { marginTop: 8, flexDirection: "row", alignItems: "center" },
   metaText: { color: COLORS.gray500, fontWeight: "600" },
   metaDot: { marginHorizontal: 10, color: COLORS.gray500 },
 
-  plusBtn: {
-    width: 44,
-    height: 44,
-    borderRadius: 999,
+  plusBtn: { width: 44, height: 44, borderRadius: 999, alignItems: "center", justifyContent: "center" },
+
+  empty: { marginTop: 60, alignItems: "center", paddingHorizontal: 18 },
+  emptyTitle: { color: COLORS.gray500, fontSize: 16, fontWeight: "800", textAlign: "center" },
+  emptySub: { marginTop: 6, color: COLORS.gray500, fontSize: 12, textAlign: "center" },
+
+  addCtaBtn: {
+    marginTop: 14,
+    height: 48,
+    paddingHorizontal: 16,
+    borderRadius: 14,
+    backgroundColor: COLORS.successGreen,
+    flexDirection: "row",
     alignItems: "center",
     justifyContent: "center",
   },
+  addCtaText: { color: COLORS.white, fontWeight: "900" },
 
-  empty: { marginTop: 60, alignItems: "center" },
-  emptyTitle: { color: COLORS.gray500, fontSize: 16, fontWeight: "800" },
-  emptySub: { marginTop: 6, color: COLORS.gray500, fontSize: 12 },
-
-  // ✅ Start Visit bottom bar
-  bottomBar: {
-    position: "absolute",
-    left: 16,
-    right: 16,
-    bottom: 0,
-  },
+  bottomBar: { position: "absolute", left: 16, right: 16, bottom: 0 },
   startVisitBtn: {
     height: 56,
     borderRadius: 14,
@@ -632,13 +702,8 @@ const styles = StyleSheet.create({
     shadowOffset: { width: 0, height: 10 },
     elevation: 4,
   },
-  startVisitText: {
-    color: COLORS.white,
-    fontSize: 18,
-    fontWeight: "900",
-  },
+  startVisitText: { color: COLORS.white, fontSize: 18, fontWeight: "900" },
 
-  // ✅ A..Z fills height: A near exit icon, Z near bottom
   azIndexOverlay: {
     position: "absolute",
     right: 0,
@@ -646,9 +711,45 @@ const styles = StyleSheet.create({
     alignItems: "center",
     paddingVertical: 6,
   },
-  azHit: {
-    paddingHorizontal: 10,
-  },
+  azHit: { paddingHorizontal: 10 },
   azText: { fontSize: 12, fontWeight: "800", color: COLORS.successGreen, opacity: 0.9 },
   azTextActive: { opacity: 1, textDecorationLine: "underline" },
+
+  // Modal
+  modalHeader: {
+    height: 56,
+    paddingHorizontal: 16,
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    borderBottomWidth: 1,
+    borderBottomColor: COLORS.gray200,
+    backgroundColor: COLORS.white,
+  },
+  modalCloseBtn: { width: 40, height: 40, borderRadius: 999, alignItems: "center", justifyContent: "center" },
+  modalTitle: { fontSize: 16, fontWeight: "900", color: COLORS.darkText },
+
+  modalLabel: { color: COLORS.gray700, fontWeight: "800" },
+  modalInputWrap: {
+    height: 50,
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: COLORS.gray200,
+    backgroundColor: COLORS.white,
+    flexDirection: "row",
+    alignItems: "center",
+    paddingHorizontal: 12,
+  },
+  modalInput: { flex: 1, color: COLORS.darkText, fontSize: 15 },
+
+  modalSaveBtn: {
+    marginTop: 10,
+    height: 56,
+    borderRadius: 14,
+    backgroundColor: COLORS.interactiveBlue,
+    alignItems: "center",
+    justifyContent: "center",
+    flexDirection: "row",
+  },
+  modalSaveText: { color: COLORS.white, fontSize: 15, fontWeight: "900" },
 });
