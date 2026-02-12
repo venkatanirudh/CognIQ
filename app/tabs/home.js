@@ -12,7 +12,8 @@ import {
 import { Ionicons } from "@expo/vector-icons";
 import { useRouter } from "expo-router";
 import { SafeAreaView, useSafeAreaInsets } from "react-native-safe-area-context";
-import { saveSupabaseSession, getSupabaseSession, clearSupabaseSession } from "../auth/secureSession";
+
+import { clearSupabaseSession } from "../auth/secureSession";
 import { supabase } from "../../supabaseClient"; // home.js in app/tabs/
 
 const COLORS = {
@@ -64,7 +65,7 @@ export default function Home() {
   const insets = useSafeAreaInsets();
   const listRef = useRef(null);
 
-  // ✅ top position for A–Z aligned to exit icon
+  // A–Z aligned to exit icon
   const [azTop, setAzTop] = useState(120);
 
   const [activeTab, setActiveTab] = useState("today"); // today | all
@@ -76,8 +77,16 @@ export default function Home() {
   // IDs added to "Today's Patients"
   const [todayIds, setTodayIds] = useState(() => new Set());
 
+  // Selected patient (for Start Visit)
+  const [selectedPatientId, setSelectedPatientId] = useState(null);
+
   // right-side index highlight
   const [activeLetter, setActiveLetter] = useState("A");
+
+  const switchTab = (tab) => {
+    setActiveTab(tab);
+    setSelectedPatientId(null); // clear selection when switching tabs
+  };
 
   const onLogout = async () => {
     try {
@@ -181,6 +190,9 @@ export default function Home() {
       next.delete(patientId);
       return next;
     });
+
+    // if they remove the selected patient, clear selection
+    setSelectedPatientId((cur) => (cur === patientId ? null : cur));
   }, []);
 
   const sectionIndexMap = useMemo(() => {
@@ -214,8 +226,32 @@ export default function Home() {
   }).current;
 
   const onQuickRecord = () => {
-    console.log("Quick Record");
-  };
+  router.push({
+    pathname: "/visit/record",
+    params: {
+      // unassigned
+      patientId: "",
+      patientName: "",
+      dob: "",
+      mode: "quick", // optional
+    },
+  });
+};
+
+  const onStartVisit = () => {
+  if (!selectedPatientId) return;
+
+  // find the selected patient's name (so you don't need extra state)
+  const p = patients.find((x) => x.id === selectedPatientId);
+
+  router.push({
+    pathname: "/visit/record",
+    params: {
+      patientId: String(selectedPatientId),
+      patientName: p?.patient_name || "Selected Patient",
+    },
+  });
+};
 
   return (
     <SafeAreaView style={styles.safe} edges={["top", "left", "right"]}>
@@ -235,14 +271,14 @@ export default function Home() {
             <Text style={styles.sub}>Select patient to begin</Text>
           </View>
 
-          {/* ✅ Measure this button’s Y; align A–Z exactly here */}
+          {/* Align A–Z with this icon */}
           <TouchableOpacity
             onPress={onLogout}
             style={styles.logoutBtn}
             hitSlop={12}
             onLayout={(e) => {
-              const y = e.nativeEvent.layout.y; // relative to PAGE
-              setAzTop(y); // ✅ start A–Z at same top as exit icon
+              const y = e.nativeEvent.layout.y;
+              setAzTop(y);
             }}
           >
             <Ionicons name="log-out-outline" size={22} color={COLORS.gray700} />
@@ -269,7 +305,7 @@ export default function Home() {
         {/* Segment */}
         <View style={styles.segment}>
           <TouchableOpacity
-            onPress={() => setActiveTab("today")}
+            onPress={() => switchTab("today")}
             style={[styles.segBtn, activeTab === "today" && styles.segBtnActive]}
             activeOpacity={0.9}
           >
@@ -279,7 +315,7 @@ export default function Home() {
           </TouchableOpacity>
 
           <TouchableOpacity
-            onPress={() => setActiveTab("all")}
+            onPress={() => switchTab("all")}
             style={[styles.segBtn, activeTab === "all" && styles.segBtnActive]}
             activeOpacity={0.9}
           >
@@ -313,7 +349,10 @@ export default function Home() {
             sections={sections}
             keyExtractor={(item) => String(item.id)}
             stickySectionHeadersEnabled={false}
-            contentContainerStyle={{ paddingBottom: 24 }}
+            // ✅ prevent last row from being hidden behind Start Visit button
+            contentContainerStyle={{
+              paddingBottom: activeTab === "today" && selectedPatientId ? 110 : 24,
+            }}
             renderSectionHeader={({ section }) => (
               <View style={styles.sectionHeader}>
                 <Text style={styles.sectionHeaderText}>{section.title}</Text>
@@ -323,9 +362,10 @@ export default function Home() {
               const age = yearsFromDOB(item.dob);
               const dobStr = formatDOB(item.dob);
               const inToday = todayIds.has(item.id);
+              const isSelected = selectedPatientId === item.id;
 
-              return (
-                <View style={styles.card}>
+              const cardUI = (
+                <View style={[styles.card, activeTab === "today" && isSelected && styles.cardSelected]}>
                   <View style={{ flex: 1 }}>
                     <Text style={styles.cardName}>{item.patient_name || "—"}</Text>
                     <View style={styles.metaRow}>
@@ -336,7 +376,11 @@ export default function Home() {
                   </View>
 
                   {activeTab === "all" ? (
-                    <TouchableOpacity onPress={() => addToToday(item.id)} style={styles.plusBtn} hitSlop={10}>
+                    <TouchableOpacity
+                      onPress={() => addToToday(item.id)}
+                      style={styles.plusBtn}
+                      hitSlop={10}
+                    >
                       <Ionicons
                         name={inToday ? "checkmark" : "add"}
                         size={22}
@@ -344,11 +388,27 @@ export default function Home() {
                       />
                     </TouchableOpacity>
                   ) : (
-                    <TouchableOpacity onPress={() => removeFromToday(item.id)} style={styles.plusBtn} hitSlop={10}>
+                    <TouchableOpacity
+                      onPress={() => removeFromToday(item.id)}
+                      style={styles.plusBtn}
+                      hitSlop={10}
+                    >
                       <Ionicons name="remove" size={22} color={COLORS.destructiveRed} />
                     </TouchableOpacity>
                   )}
                 </View>
+              );
+
+              // ✅ Selecting patient only in Today's Patients tab
+              if (activeTab !== "today") return cardUI;
+
+              return (
+                <TouchableOpacity
+                  activeOpacity={0.9}
+                  onPress={() => setSelectedPatientId(item.id)}
+                >
+                  {cardUI}
+                </TouchableOpacity>
               );
             }}
             ListEmptyComponent={() => (
@@ -374,41 +434,44 @@ export default function Home() {
           />
         </View>
 
-        {/* ✅ A–Z index: only in All Patients, RIGHTMOST, aligned to exit icon */}
-            {activeTab === "all" && (
-            <View
-                style={[
-                styles.azIndexOverlay,
-                { top: azTop, bottom: 12 }, // A near exit, Z near bottom
-                ]}
-                pointerEvents="box-none"
-            >
-                {LETTERS.map((L) => {
-                const enabled = sectionIndexMap.has(L);
-                const isActive = activeLetter === L;
+        {/* ✅ Start Visit appears only when a Today patient is selected */}
+        {activeTab === "today" && !!selectedPatientId && (
+          <View style={[styles.bottomBar, { paddingBottom: Math.max(insets.bottom, 12) }]}>
+            <TouchableOpacity style={styles.startVisitBtn} activeOpacity={0.9} onPress={onStartVisit}>
+              <Text style={styles.startVisitText}>Start Visit</Text>
+            </TouchableOpacity>
+          </View>
+        )}
 
-                return (
-                    <TouchableOpacity
-                    key={L}
-                    onPress={() => enabled && scrollToLetter(L)}
-                    disabled={!enabled}
-                    style={styles.azHit}
-                    hitSlop={6}
-                    >
-                    <Text
-                        style={[
-                        styles.azText,
-                        !enabled && { opacity: 0.25 },
-                        isActive && styles.azTextActive,
-                        ]}
-                    >
-                        {L}
-                    </Text>
-                    </TouchableOpacity>
-                );
-                })}
-            </View>
-            )}
+        {/* ✅ A–Z index only in All Patients (A at exit icon, Z at bottom) */}
+        {activeTab === "all" && (
+          <View style={[styles.azIndexOverlay, { top: azTop, bottom: 12 }]} pointerEvents="box-none">
+            {LETTERS.map((L) => {
+              const enabled = sectionIndexMap.has(L);
+              const isActive = activeLetter === L;
+
+              return (
+                <TouchableOpacity
+                  key={L}
+                  onPress={() => enabled && scrollToLetter(L)}
+                  disabled={!enabled}
+                  style={styles.azHit}
+                  hitSlop={6}
+                >
+                  <Text
+                    style={[
+                      styles.azText,
+                      !enabled && { opacity: 0.25 },
+                      isActive && styles.azTextActive,
+                    ]}
+                  >
+                    {L}
+                  </Text>
+                </TouchableOpacity>
+              );
+            })}
+          </View>
+        )}
       </View>
     </SafeAreaView>
   );
@@ -526,6 +589,13 @@ const styles = StyleSheet.create({
     flexDirection: "row",
     alignItems: "center",
   },
+
+  // ✅ selected state
+  cardSelected: {
+    borderColor: COLORS.interactiveBlue,
+    borderWidth: 2,
+  },
+
   cardName: { fontSize: 18, fontWeight: "800", color: COLORS.darkText },
   metaRow: { marginTop: 8, flexDirection: "row", alignItems: "center" },
   metaText: { color: COLORS.gray500, fontWeight: "600" },
@@ -543,19 +613,42 @@ const styles = StyleSheet.create({
   emptyTitle: { color: COLORS.gray500, fontSize: 16, fontWeight: "800" },
   emptySub: { marginTop: 6, color: COLORS.gray500, fontSize: 12 },
 
-  // ✅ overlay at page-level so top is correct
-  azIndexOverlay: {
-  position: "absolute",
-  right: 0,               // ✅ rightmost
-  justifyContent: "space-between", // ✅ spreads A..Z across full height
-  alignItems: "center",
-  paddingVertical: 6,     // little breathing room at top/bottom
-},
+  // ✅ Start Visit bottom bar
+  bottomBar: {
+    position: "absolute",
+    left: 16,
+    right: 16,
+    bottom: 0,
+  },
+  startVisitBtn: {
+    height: 56,
+    borderRadius: 14,
+    backgroundColor: COLORS.interactiveBlue,
+    alignItems: "center",
+    justifyContent: "center",
+    shadowColor: "#000",
+    shadowOpacity: 0.12,
+    shadowRadius: 14,
+    shadowOffset: { width: 0, height: 10 },
+    elevation: 4,
+  },
+  startVisitText: {
+    color: COLORS.white,
+    fontSize: 18,
+    fontWeight: "900",
+  },
 
-azHit: {
-  paddingHorizontal: 10,  // good touch target
-  // no vertical padding here because space-between handles spacing
-},
+  // ✅ A..Z fills height: A near exit icon, Z near bottom
+  azIndexOverlay: {
+    position: "absolute",
+    right: 0,
+    justifyContent: "space-between",
+    alignItems: "center",
+    paddingVertical: 6,
+  },
+  azHit: {
+    paddingHorizontal: 10,
+  },
   azText: { fontSize: 12, fontWeight: "800", color: COLORS.successGreen, opacity: 0.9 },
   azTextActive: { opacity: 1, textDecorationLine: "underline" },
 });

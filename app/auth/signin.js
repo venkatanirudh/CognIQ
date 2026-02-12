@@ -18,7 +18,8 @@ import * as LocalAuthentication from "expo-local-authentication";
 
 // ✅ Updated imports (relative to app/auth/signin.js)
 import { supabase } from "../../supabaseClient";
-import { saveSupabaseSession, getSupabaseSession, clearSupabaseSession } from "./secureSession";
+import * as SecureSession from "./secureSession";
+import * as SecureStore from "expo-secure-store";
 
 const COLORS = {
   brandBlue: "#1c4e80",
@@ -43,50 +44,52 @@ export default function SignIn() {
 
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
-
+  
   const canSubmit = useMemo(() => {
     return email.trim().includes("@") && password.length >= 6 && !loading;
   }, [email, password, loading]);
 
   const onSignIn = async () => {
-    try {
-      setError("");
-      setLoading(true);
+  try {
+    setError("");
+    setLoading(true);
 
-      const normalizedEmail = email.trim().toLowerCase();
+    const normalizedEmail = email.trim().toLowerCase();
 
-      const { data, error: signInError } = await supabase.auth.signInWithPassword({
-        email: normalizedEmail,
-        password,
-      });
+    const { data, error: signInError } = await supabase.auth.signInWithPassword({
+      email: normalizedEmail,
+      password,
+    });
 
-      if (signInError) throw signInError;
+    if (signInError) throw signInError;
 
-      if (!data?.session) {
-        Alert.alert(
-          "Sign-in issue",
-          "No session returned. If email confirmation is enabled, confirm your email first."
-        );
-        return;
-      }
-
-      // ✅ Save session securely for Face ID login later
-      await saveSupabaseSession(data.session);
-
-      router.replace("/tabs/home");
-    } catch (e) {
-      setError(e?.message || "Sign in failed");
-    } finally {
-      setLoading(false);
+    if (!data?.session) {
+      Alert.alert(
+        "Sign-in issue",
+        "No session returned. If email confirmation is enabled, confirm your email first."
+      );
+      return;
     }
-  };
+
+    await SecureSession.saveSupabaseSession(data.session);
+
+    const verify = await SecureSession.getSupabaseSession();
+    console.log("AFTER SAVE verify:", verify);
+
+    router.replace("/tabs/home");
+  } catch (e) {
+    setError(e?.message || "Sign in failed");
+  } finally {
+    setLoading(false);
+  }
+};
 
   const onFaceIdSignIn = async () => {
   try {
     setError("");
     setLoading(true);
 
-    const savedSession = await getSupabaseSession();
+    const savedSession = await SecureSession.getSupabaseSession();
     console.log("savedSession:", savedSession);
 
     if (!savedSession?.access_token || !savedSession?.refresh_token) {
@@ -132,7 +135,7 @@ export default function SignIn() {
       msg.includes("refresh_token not found");
 
     if (setSessionError && invalidRefresh) {
-      await clearSupabaseSession();
+      await SecureSession.clearSupabaseSession();
       Alert.alert(
         "Face ID needs reset",
         "Your saved login expired. Please sign in once with email/password again to re-enable Face ID."
@@ -151,10 +154,10 @@ export default function SignIn() {
 
     // Save rotated tokens (important)
     if (data?.session) {
-      await saveSupabaseSession(data.session);
+      await SecureSession.saveSupabaseSession(data.session);
     } else {
       const { data: check } = await supabase.auth.getSession();
-      if (check?.session) await saveSupabaseSession(check.session);
+      if (check?.session) await SecureSession.saveSupabaseSession(check.session);
     }
 
     router.replace("/tabs/home");
