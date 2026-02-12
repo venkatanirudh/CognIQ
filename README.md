@@ -1,4 +1,4 @@
-# CognIQ (WIP) — AI Medical Scribe
+# CognIQ — AI Medical Scribe
 
 CognIQ is a React Native (Expo) app that lets doctors sign in, manage patients, start a visit, record audio, convert speech → text, and auto-fill SOAP notes for editing and sending to a Chrome extension.
 
