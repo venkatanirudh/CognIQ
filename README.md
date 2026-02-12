@@ -95,6 +95,24 @@ npx expo start -c
 Note: Supabase Auth stores passwords securely in its auth system. We do NOT store passwords in our tables.
 
 ---
+## Add Patient Feature (All Patients)
+
+When using the **All Patients** tab:
+
+- Users can search patients by name.
+- If no patient matches the search, the UI shows an option to **Add Patient**.
+- On submit, the app inserts the new patient into the Supabase `patients` table
+  (columns: `patient_name`, `dob`).
+- After a successful insert:
+  - the list refreshes automatically
+  - the newly added patient becomes visible in **All Patients**
+  - the patient can then be added to **Today’s Patients** using the `+` button
+
+### Supabase RLS Note
+To support inserting new patients, an **INSERT RLS policy** was added for the `patients` table
+(allowing authenticated users to insert rows).
+
+---
 
 ## Audio Recording (Frontend)
 
